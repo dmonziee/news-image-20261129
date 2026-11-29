@@ -1,459 +1,354 @@
 #!/usr/bin/env python3
-"""THE WORLD, Sunday 29 November 2026 -- a one-page newspaper front.
+"""World news, 29 November 2026 -- one-image newspaper front page.
 
-Stdlib-only and deterministic: every run writes the same bytes. The
-program draws the day's world news as a 1024 by 1024 front page and
-saves it as a PNG to /output/entry.png, or to $MAKEFUN_OUTPUT_DIR
-when that variable is set. No clock, no randomness, no network.
+Draws THE WORLD front page for Sunday 29 November 2026 with a tiny
+5x7 bitmap font and a hand-built PNG writer. Standard library only,
+no network, no clock, no randomness: running it twice writes the
+exact same bytes to /output/entry.png.
 """
 
-import binascii, os, struct, zlib
+import binascii
+import hashlib
+import math
+import os
+import struct
+import sys
+import zlib
 
-WIDTH = 1024
-HEIGHT = 1024
+W = 1024
+H = 1024
+PAPER = (252, 250, 246)
+INK = (22, 22, 22)
+SOFT = (104, 104, 104)
+EMBER = (178, 72, 24)
+DARK = (28, 28, 30)
 
-# ---------------------------------------------------------------- colours
-C = {
-    "paper": (250, 246, 236),
-    "ink": (22, 22, 22),
-    "red": (158, 27, 27),
-    "blue": (31, 78, 121),
-    "grey": (107, 107, 107),
-    "tint": (238, 233, 220),
-    "flame": (214, 106, 24),
-    "flare": (232, 178, 32),
-    "green": (46, 110, 58),
-    "teal": (36, 110, 110),
-    "dusk": (216, 178, 140),
-    "dusk2": (196, 140, 110),
-    "ground": (90, 88, 80),
-    "ember": (255, 240, 200),
-    "white": (255, 255, 255),
+# 5x7 font. Each glyph is seven rows; each row is a 5-bit number whose
+# most significant bit is the leftmost pixel. One line per glyph.
+FONT = {
+    "A": (14, 17, 17, 31, 17, 17, 17),
+    "B": (30, 17, 17, 30, 17, 17, 30),
+    "C": (14, 17, 16, 16, 16, 17, 14),
+    "D": (30, 17, 17, 17, 17, 17, 30),
+    "E": (31, 16, 16, 30, 16, 16, 31),
+    "F": (31, 16, 16, 30, 16, 16, 16),
+    "G": (14, 17, 16, 23, 17, 17, 15),
+    "H": (17, 17, 17, 31, 17, 17, 17),
+    "I": (14, 4, 4, 4, 4, 4, 14),
+    "J": (7, 2, 2, 2, 2, 18, 12),
+    "K": (17, 18, 20, 24, 20, 18, 17),
+    "L": (16, 16, 16, 16, 16, 16, 31),
+    "M": (17, 27, 21, 21, 17, 17, 17),
+    "N": (17, 25, 21, 19, 17, 17, 17),
+    "O": (14, 17, 17, 17, 17, 17, 14),
+    "P": (30, 17, 17, 30, 16, 16, 16),
+    "Q": (14, 17, 17, 17, 21, 18, 13),
+    "R": (30, 17, 17, 30, 20, 18, 17),
+    "S": (15, 16, 16, 14, 1, 1, 30),
+    "T": (31, 4, 4, 4, 4, 4, 4),
+    "U": (17, 17, 17, 17, 17, 17, 14),
+    "V": (17, 17, 17, 17, 17, 10, 4),
+    "W": (17, 17, 17, 21, 21, 27, 17),
+    "X": (17, 17, 10, 4, 10, 17, 17),
+    "Y": (17, 17, 10, 4, 4, 4, 4),
+    "Z": (31, 1, 2, 4, 8, 16, 31),
+    "0": (14, 17, 19, 21, 25, 17, 14),
+    "1": (4, 12, 4, 4, 4, 4, 14),
+    "2": (14, 17, 1, 6, 8, 16, 31),
+    "3": (31, 2, 4, 2, 1, 17, 14),
+    "4": (2, 6, 10, 18, 31, 2, 2),
+    "5": (31, 16, 30, 1, 1, 17, 14),
+    "6": (6, 8, 16, 30, 17, 17, 14),
+    "7": (31, 1, 2, 4, 8, 8, 8),
+    "8": (14, 17, 17, 14, 17, 17, 14),
+    "9": (14, 17, 17, 15, 1, 2, 12),
+    " ": (0, 0, 0, 0, 0, 0, 0),
+    ".": (0, 0, 0, 0, 0, 12, 12),
+    ",": (0, 0, 0, 0, 12, 4, 8),
+    "-": (0, 0, 0, 14, 0, 0, 0),
+    "'": (4, 4, 8, 0, 0, 0, 0),
+    "!": (4, 4, 4, 4, 4, 0, 4),
+    "?": (14, 17, 1, 2, 4, 0, 4),
+    ":": (0, 12, 12, 0, 12, 12, 0),
+    ";": (0, 12, 12, 0, 12, 4, 8),
+    "(": (2, 4, 8, 8, 8, 4, 2),
+    ")": (8, 4, 2, 2, 2, 4, 8),
+    "/": (1, 2, 2, 4, 8, 8, 16),
+    "%": (25, 26, 2, 4, 8, 11, 19),
+    "&": (12, 18, 20, 8, 21, 18, 13),
+    "$": (4, 15, 20, 14, 5, 30, 4),
+    "#": (10, 10, 31, 10, 31, 10, 10),
+    "+": (0, 4, 4, 31, 4, 4, 0),
+    "=": (0, 0, 31, 0, 31, 0, 0),
+    '"': (10, 10, 10, 0, 0, 0, 0),
+    "*": (0, 4, 21, 14, 21, 4, 0),
+    "_": (0, 0, 0, 0, 0, 0, 31),
+    "<": (2, 4, 8, 16, 8, 4, 2),
+    ">": (8, 4, 2, 1, 2, 4, 8),
 }
 
-# ---------------------------------------------------------------- 5x7 type
-# One 35-character string per glyph: seven rows of five bits, row-major,
-# "1" prints ink. Capitals carry the headlines, lower case the body.
-GLYPHS = {
-    "A": "01110100011000111111100011000110001",
-    "B": "11110100011000111110100011000111110",
-    "C": "01110100011000010000100001000101110",
-    "D": "11110100011000110001100011000111110",
-    "E": "11111100001000011110100001000011111",
-    "F": "11111100001000011110100001000010000",
-    "G": "01110100011000010111100011000101111",
-    "H": "10001100011000111111100011000110001",
-    "I": "01110001000010000100001000010001110",
-    "J": "00111000100001000010000101001001100",
-    "K": "10001100101010011000101001001010001",
-    "L": "10000100001000010000100001000011111",
-    "M": "10001110111010110101100011000110001",
-    "N": "10001110011010110011100011000110001",
-    "O": "01110100011000110001100011000101110",
-    "P": "11110100011000111110100001000010000",
-    "Q": "01110100011000110001101011001001101",
-    "R": "11110100011000111110101001001010001",
-    "S": "01111100001000001110000010000111110",
-    "T": "11111001000010000100001000010000100",
-    "U": "10001100011000110001100011000101110",
-    "V": "10001100011000110001100010101000100",
-    "W": "10001100011000110101101011101110001",
-    "X": "10001100010101000100010101000110001",
-    "Y": "10001100010101000100001000010000100",
-    "Z": "11111000010001000100010001000011111",
-    "0": "01110100011001110101110011000101110",
-    "1": "00100011000010000100001000010001110",
-    "2": "01110100010000100110010001000011111",
-    "3": "11111000100010000010000011000101110",
-    "4": "00010001100101010010111110001000010",
-    "5": "11111100001111000001000011000101110",
-    "6": "00110010001000011110100011000101110",
-    "7": "11111000010001000100010000100001000",
-    "8": "01110100011000101110100011000101110",
-    "9": "01110100011000101111000010001001100",
-    "a": "00000000000111000001011111000101111",
-    "b": "10000100001111010001100011000111110",
-    "c": "00000000000111010000100001000101110",
-    "d": "00001000010111110001100011000101111",
-    "e": "00000000000111010001111111000001110",
-    "f": "00110010000100011110010000100001000",
-    "g": "00000011111000110001011110000101110",
-    "h": "10000100001111010001100011000110001",
-    "i": "00000001000000001100001000010001110",
-    "j": "00010000000011000010000100001000100",
-    "k": "10000100001001010100110001010010010",
-    "l": "01100001000010000100001000010001110",
-    "m": "00000000001101010101101011010110101",
-    "n": "00000000001111010001100011000110001",
-    "o": "00000000000111010001100011000101110",
-    "p": "00000111101000110001111101000010000",
-    "q": "00000000000111110001100010111100001",
-    "r": "00000000001011011001100001000010000",
-    "s": "00000000000111110000011100000111110",
-    "t": "01000010001111001000010000100000110",
-    "u": "00000000001000110001100011001101101",
-    "v": "00000000001000110001100010101000100",
-    "w": "00000000001000110101101011010101010",
-    "x": "00000000001000101010001000101010001",
-    "y": "00000000001000110001011110000101110",
-    "z": "00000000001111100010001000100011111",
-    " ": "00000000000000000000000000000000000",
-    ".": "00000000000000000000000000110001100",
-    ",": "00000000000000000000011000010001000",
-    ":": "00000011000110000000011000110000000",
-    ";": "00000011000110000000011000010001000",
-    "!": "00100001000010000100001000000000100",
-    "?": "01110100010000100110001000000000100",
-    "-": "00000000000000001110000000000000000",
-    "'": "00100001000100000000000000000000000",
-    '"': "01010010100101000000000000000000000",
-    "(": "00010001000100001000010000010000010",
-    ")": "01000001000001000010000100010001000",
-    "/": "00001000100001000100010000100010000",
-    "%": "11001110100001000100010000101110011",
-    "$": "00100011111010001110001011111000100",
-    "&": "01100100101010001000101011001001101",
-    "+": "00000001000010011111001000010000000",
-    "=": "00000000001111100000111110000000000",
-    "*": "00000001001010101110101010010000000",
-    "#": "01010010101111101010111110101001010",
-    "@": "01110100011011110101101101000001110",
-    "[": "01110010000100001000010000100001110",
-    "]": "01110000100001000010000100001001110",
-    "_": "00000000000000000000000000000011111",
-}
-
-UNKNOWN = GLYPHS["?"]
+BLANK = (0, 0, 0, 0, 0, 0, 0)
 
 
-def rows_of(ch):
-    """Split a glyph's 35-bit string into its seven 5-bit rows."""
-    bits = GLYPHS.get(ch, UNKNOWN)
-    return [bits[i * 5:(i + 1) * 5] for i in range(7)]
+def glyph_rows(ch):
+    return FONT.get(ch, BLANK)
 
 
-# ---------------------------------------------------------------- the sheet
+def text_span(text, scale):
+    return len(text) * 6 * scale
+
+
 class Sheet:
-    """A flat RGB canvas with a tiny drawing vocabulary."""
+    def __init__(self):
+        self.buf = bytearray(W * H * 3)
+        for i in range(0, len(self.buf), 3):
+            self.buf[i] = PAPER[0]
+            self.buf[i + 1] = PAPER[1]
+            self.buf[i + 2] = PAPER[2]
 
-    def __init__(self, bg):
-        self.buf = bytearray(bg * WIDTH * HEIGHT)
+    def dot(self, x, y, color):
+        if 0 <= x < W and 0 <= y < H:
+            o = (y * W + x) * 3
+            self.buf[o] = color[0]
+            self.buf[o + 1] = color[1]
+            self.buf[o + 2] = color[2]
 
-    def put(self, x, y, colour):
-        if 0 <= x < WIDTH and 0 <= y < HEIGHT:
-            at = (y * WIDTH + x) * 3
-            self.buf[at:at + 3] = bytes(colour)
-
-    def fill(self, x, y, w, h, colour):
+    def block(self, x, y, w, h, color):
         for yy in range(y, y + h):
             for xx in range(x, x + w):
-                self.put(xx, yy, colour)
+                self.dot(xx, yy, color)
 
-    def hrule(self, x, y, w, colour, thick=1):
-        self.fill(x, y, w, thick, colour)
+    def rule(self, x, y, w, color=INK, thick=2):
+        self.block(x, y, w, thick, color)
 
-    def vrule(self, x, y, h, colour, thick=1):
-        self.fill(x, y, thick, h, colour)
+    def stamp(self, ch, x, y, scale, color):
+        rows = glyph_rows(ch)
+        for r in range(7):
+            bits = rows[r]
+            for c in range(5):
+                if (bits >> (4 - c)) & 1:
+                    self.block(x + c * scale, y + r * scale, scale, scale, color)
 
-    def border(self, x, y, w, h, colour, thick=1):
-        self.hrule(x, y, w, colour, thick)
-        self.hrule(x, y + h - thick, w, colour, thick)
-        self.vrule(x, y, h, colour, thick)
-        self.vrule(x + w - thick, y, h, colour, thick)
-
-    def tri(self, p, q, r, colour):
-        """A filled triangle, scanline by scanline, deterministic."""
-        pts = sorted((p, q, r), key=lambda pt: pt[1])
-        (ax, ay), (bx, by), (cx, cy) = pts
-        for y in range(ay, cy + 1):
-            if y < by:
-                xa = ax + (bx - ax) * (y - ay) / max(1, by - ay)
-                xb = ax + (cx - ax) * (y - ay) / max(1, cy - ay)
-            else:
-                xa = bx + (cx - bx) * (y - by) / max(1, cy - by)
-                xb = ax + (cx - ax) * (y - ay) / max(1, cy - ay)
-            lo, hi = sorted((int(xa), int(xb)))
-            for x in range(lo, hi + 1):
-                self.put(x, y, colour)
-
-    def spot(self, cx, cy, r, colour):
-        """A filled disc, scanline by scanline, deterministic."""
-        for y in range(cy - r, cy + r + 1):
-            dy = y - cy
-            dx = int((r * r - dy * dy) ** 0.5) if abs(dy) <= r else 0
-            for x in range(cx - dx, cx + dx + 1):
-                self.put(x, y, colour)
-
-    def ring(self, cx, cy, r, colour):
-        """A one-pixel circle outline (Bresenham)."""
-        x, y, d = 0, r, 1 - r
-        while x <= y:
-            for sx, sy in ((x, y), (y, x), (-x, y), (-y, x),
-                           (x, -y), (y, -x), (-x, -y), (-y, -x)):
-                self.put(cx + sx, cy + sy, colour)
-            if d < 0:
-                d += 2 * x + 3
-            else:
-                d += 2 * (x - y) + 5
-                y -= 1
-            x += 1
-
-    def write(self, s, x, y, scale, colour):
-        """Typeset a string left-aligned at (x, y); returns its width."""
+    def typeset(self, text, x, y, scale, color=INK):
         cx = x
-        for ch in s:
-            for row, bits in enumerate(rows_of(ch)):
-                for col in range(5):
-                    if bits[col] == "1":
-                        self.fill(cx + col * scale, y + row * scale,
-                                  scale, scale, colour)
+        for ch in text.upper():
+            self.stamp(ch, cx, y, scale, color)
             cx += 6 * scale
-        return cx - x
+        return cx
 
-    def measure(self, s, scale):
-        return len(s) * 6 * scale - scale
+    def centred(self, text, y, scale, color=INK):
+        x = (W - text_span(text, scale)) // 2
+        return self.typeset(text, x, y, scale, color)
 
-    def centred(self, s, y, scale, colour, x0=0, x1=None):
-        x1 = WIDTH if x1 is None else x1
-        w = self.measure(s, scale)
-        self.write(s, x0 + (x1 - x0 - w) // 2, y, scale, colour)
-
-    def flow(self, s, max_w, scale):
-        """Greedy word wrap: lines that fit max_w pixels at scale."""
-        lines, cur = [], ""
-        for word in s.split(" "):
-            trial = (cur + " " + word).strip()
-            if self.measure(trial, scale) <= max_w or not cur:
+    def wrap_lines(self, text, scale, max_w):
+        words = text.upper().split(" ")
+        lines = []
+        cur = ""
+        for wd in words:
+            trial = wd if not cur else cur + " " + wd
+            if text_span(trial, scale) <= max_w or not cur:
                 cur = trial
             else:
                 lines.append(cur)
-                cur = word
+                cur = wd
         if cur:
             lines.append(cur)
         return lines
 
-
-# ---------------------------------------------------------------- PNG bytes
-def png_bytes(sheet):
-    raw = bytearray()
-    stride = WIDTH * 3
-    for y in range(HEIGHT):
-        raw.append(0)
-        raw += sheet.buf[y * stride:(y + 1) * stride]
-    blob = zlib.compress(bytes(raw), 9)
-
-    def chunk(tag, payload):
-        head = struct.pack(">I", len(payload)) + tag + payload
-        return head + struct.pack(">I", binascii.crc32(tag + payload) & 0xFFFFFFFF)
-
-    head = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", head)
-            + chunk(b"IDAT", blob) + chunk(b"IEND", b""))
+    def para(self, text, x, y, scale, max_w, color=INK, gap=4):
+        for ln in self.wrap_lines(text, scale, max_w):
+            self.typeset(ln, x, y, scale, color)
+            y += 7 * scale + gap
+        return y
 
 
-# ---------------------------------------------------------------- the page
-MARGIN = 36
-CONTENT = WIDTH - 2 * MARGIN
+def draw_dome(sheet, x0, y0, w, h):
+    """Parliament dome inside the box (x0, y0, w, h)."""
+    sheet.block(x0, y0, w, h, PAPER)
+    sheet.block(x0, y0, w, 2, INK)
+    sheet.block(x0, y0 + h - 2, w, 2, INK)
+    sheet.block(x0, y0, 2, h, INK)
+    sheet.block(x0 + w - 2, y0, 2, h, INK)
+    cx = x0 + w // 2
+    base = y0 + h - 46
+    # Dome: filled semicircle, radius 132, sitting on the drum.
+    radius = 132
+    top = base - radius
+    for yy in range(top, base):
+        dy = base - yy
+        half = int(math.sqrt(radius * radius - dy * dy))
+        sheet.block(cx - half, yy, half * 2, 1, INK)
+    # Dome ribs: thin paper lines over the dome.
+    for off in (-88, -44, 0, 44, 88):
+        for yy in range(top + 6, base):
+            dy = base - yy
+            half = int(math.sqrt(radius * radius - dy * dy))
+            if abs(off) < half - 2:
+                sheet.block(cx + off, yy, 2, 1, PAPER)
+    # Flag pole and flag on the dome tip.
+    sheet.block(cx - 1, top - 34, 2, 34, INK)
+    sheet.block(cx + 1, top - 34, 26, 14, EMBER)
+    # Drum under the dome.
+    sheet.block(cx - 96, base - 34, 192, 34, PAPER)
+    sheet.block(cx - 96, base - 34, 192, 2, INK)
+    sheet.block(cx - 96, base, 192, 2, INK)
+    # Colonnade: six columns across the front.
+    col_w = 16
+    col_h = 96
+    col_y = base - 6
+    span = 560
+    start = cx - span // 2
+    for i in range(6):
+        col_x = start + i * (span // 5) - col_w // 2
+        sheet.block(col_x, col_y - col_h, col_w, col_h, INK)
+        sheet.block(col_x - 4, col_y - col_h - 6, col_w + 8, 6, INK)
+    # Dark ground strip with the ember caption.
+    sheet.block(x0 + 2, y0 + h - 44, w - 4, 42, DARK)
+    sheet.centred("UNITY TALK IN JERUSALEM", y0 + h - 36, 2, EMBER)
 
 
-def masthead(sh):
-    sh.write("SUNDAY, 29 NOVEMBER 2026", MARGIN, 24, 2, C["ink"])
-    tag = "ONE DAY, ONE PICTURE"
-    sh.write(tag, WIDTH - MARGIN - sh.measure(tag, 2), 24, 2, C["grey"])
-    sh.hrule(MARGIN, 44, CONTENT, C["ink"], 2)
-    sh.centred("THE WORLD", 54, 12, C["ink"])
-    sh.centred("THE DAY'S NEWS, IN ONE PAGE", 146, 2, C["grey"])
-    sh.hrule(MARGIN, 166, CONTENT, C["ink"], 3)
-    sh.hrule(MARGIN, 172, CONTENT, C["ink"], 1)
+def build_page():
+    s = Sheet()
+    mx = 36
+    cw = W - 2 * mx
 
+    # Masthead.
+    s.centred("THE WORLD", 26, 7)
+    s.rule(mx, 92, cw, INK, 3)
+    s.centred("SUNDAY, 29 NOVEMBER 2026", 106, 2, SOFT)
+    s.rule(mx, 128, cw, INK, 2)
 
-def lead_story(sh):
-    sh.write("ISRAEL POLITICS", MARGIN, 186, 2, C["red"])
-    sh.write("NETANYAHU OFFERS RIVAL", MARGIN, 206, 5, C["ink"])
-    sh.write("FIRST TURN AS PM", MARGIN, 249, 5, C["ink"])
-    y = 300
-    for line in sh.flow(
-            "Netanyahu offers to step aside first in a unity deal as "
-            "his rival Eisenkot closes in on a coalition to oust him.",
-            CONTENT, 2):
-        sh.write(line, MARGIN, y, 2, C["ink"])
-        y += 16
-    sh.hrule(MARGIN, 330, CONTENT, C["ink"], 1)
+    # Lead headline, two lines.
+    y = 146
+    for ln in s.wrap_lines(
+        "NETANYAHU OFFERS EISENKOT FIRST TURN IN UNITY DEAL", 3, cw
+    ):
+        s.centred(ln, y, 3)
+        y += 7 * 3 + 6
 
-    # --- lead picture: a parliament hall under a dome
-    ax, ay, aw, ah = MARGIN, 342, 524, 228
-    sh.border(ax, ay, aw, ah, C["ink"], 2)
-    sh.fill(ax + 2, ay + 2, aw - 4, ah - 4, C["tint"])
-    sh.fill(ax + 2, ay + 170, aw - 4, 56, C["ground"])
-    # dome: a blue disc with its lower half covered by sky
-    dx, dy = ax + 262, ay + 84
-    sh.spot(dx, dy, 40, C["blue"])
-    sh.fill(dx - 40, dy, 80, 42, C["tint"])
-    sh.ring(dx, dy, 40, C["ink"])
-    # flagpole and flag on the dome
-    sh.vrule(dx, dy - 66, 28, C["ink"], 2)
-    sh.fill(dx + 2, dy - 66, 26, 14, C["red"])
-    # pediment triangle and columned hall
-    sh.tri((ax + 110, ay + 126), (ax + 414, ay + 126), (ax + 262, ay + 88),
-           C["ink"])
-    sh.fill(ax + 110, ay + 126, 304, 44, C["white"])
-    sh.border(ax + 110, ay + 126, 304, 44, C["ink"], 2)
-    for cx in range(ax + 138, ax + 400, 52):
-        sh.vrule(cx, ay + 130, 36, C["ink"], 5)
-    # steps up to the hall
-    sh.hrule(ax + 96, ay + 170, 332, C["ink"], 4)
-    sh.hrule(ax + 84, ay + 178, 356, C["ink"], 4)
-    # caption sits on the dark ground strip, so it is set in ember
-    sh.write("UNITY TALK IN JERUSALEM",
-             ax + 10, ay + ah - 22, 2, C["ember"])
+    # Lead picture.
+    pic_y = y + 8
+    draw_dome(s, mx, pic_y, cw, 296)
+    y = pic_y + 296
 
-    # --- lead body, right of the picture
-    bx, bw = 584, WIDTH - MARGIN - 584
-    y = 342
-    paras = [
-        "JERUSALEM - Benjamin Netanyahu said on Saturday he would "
-        "temporarily give up power in a unity government led first "
-        "by his rival Gadi Eisenkot, the latest sign the former "
-        "military chief may be close to forming a coalition to "
-        "oust him.",
-        "Eisenkot, a former chief of staff, has drawn opposition "
-        "backing as Israel's politics fracture over the war in Gaza "
-        "and the hostages still held there.",
-        "Netanyahu has led Israel for most of the past 17 years. A "
-        "unity deal would hand his rival the premiership first in "
-        "a rotation.",
-    ]
-    for p in paras:
-        for line in sh.flow(p, bw, 2):
-            sh.write(line, bx, y, 2, C["ink"])
-            y += 16
-        y += 8
-    sh.hrule(MARGIN, 582, CONTENT, C["ink"], 1)
+    # Rule, then two columns of second stories.
+    s.rule(mx, y + 12, cw, INK, 2)
+    y += 28
+    col_w = 460
+    left_x = mx
+    right_x = mx + 492
+    row_y = y
+    y = s.para(
+        "GAZA: ISRAELI STRIKE KILLS TWO MSF STAFF",
+        left_x, y, 2, col_w, INK, 5,
+    )
+    y = s.para(
+        "TWO AID WORKERS DEAD AFTER A STRIKE IN GAZA, THE MEDICAL CHARITY SAYS.",
+        left_x, y, 1, col_w, SOFT, 3,
+    )
+    y2 = s.para(
+        "KYIV VOWS TO DEMOLISH KERCH BRIDGE",
+        right_x, row_y, 2, col_w, INK, 5,
+    )
+    y2 = s.para(
+        "UKRAINE CALLS THE SPAN A MILITARY TARGET AS DRONES HIT KYIV AND KREMENCHUK.",
+        right_x, y2, 1, col_w, SOFT, 3,
+    )
+    y = max(y, y2) + 10
 
+    # Second row of stories.
+    s.rule(mx, y, cw, INK, 2)
+    y += 16
+    row_y = y
+    y = s.para(
+        "TAIWAN VOTES AS CHINA SENDS WARPLANES",
+        left_x, y, 2, col_w, INK, 5,
+    )
+    y = s.para(
+        "CHIANG WAN-AN RE-ELECTED TAIPEI MAYOR AS VOTERS GO TO THE POLLS.",
+        left_x, y, 1, col_w, SOFT, 3,
+    )
+    y2 = s.para(
+        "AFGHAN SCHOOL BLAST KILLS 7, HURTS 100",
+        right_x, row_y, 2, col_w, INK, 5,
+    )
+    y2 = s.para(
+        "AT LEAST SEVEN DEAD AND ABOUT 100 HURT IN KUNAR, OFFICIALS SAY.",
+        right_x, y2, 1, col_w, SOFT, 3,
+    )
+    y = max(y, y2) + 10
 
-def second_row(sh):
-    y0 = 596
-    # --- Gaza: MSF staff killed
-    x, w = MARGIN, 464
-    sh.write("GAZA", x, y0, 2, C["red"])
-    sh.write("ISRAELI STRIKE KILLS", x, y0 + 20, 3, C["ink"])
-    sh.write("TWO MSF STAFF", x, y0 + 44, 3, C["ink"])
-    # medical cross pictogram
-    gx, gy = x + w - 52, y0 + 2
-    sh.fill(gx + 12, gy, 10, 34, C["red"])
-    sh.fill(gx, gy + 12, 34, 10, C["red"])
-    y = y0 + 76
-    for line in sh.flow(
-            "An Israeli strike on Gaza killed two staff of Doctors "
-            "Without Borders, the medical charity said, as it called "
-            "for accountability.",
-            w, 2):
-        sh.write(line, x, y, 2, C["ink"])
-        y += 16
-    # --- Ukraine: Kerch bridge
-    x = 524
-    sh.write("UKRAINE", x, y0, 2, C["red"])
-    sh.write("KYIV VOWS TO BLOW", x, y0 + 20, 3, C["ink"])
-    sh.write("KERCH BRIDGE", x, y0 + 44, 3, C["ink"])
-    # bridge pictogram with a blast on the deck
-    dx, dy = x + w - 52, y0 + 2
-    sh.fill(dx, dy + 24, 34, 4, C["ink"])
-    sh.vrule(dx + 6, dy + 6, 22, C["ink"], 3)
-    sh.vrule(dx + 25, dy + 6, 22, C["ink"], 3)
-    sh.spot(dx + 17, dy + 22, 7, C["flame"])
-    sh.spot(dx + 17, dy + 22, 4, C["flare"])
-    y = y0 + 76
-    for line in sh.flow(
-            "Ukraine said it is preparing to demolish the Kerch "
-            "bridge after its latest strike, as Russian drones hit "
-            "Kyiv and wounded children in Kremenchuk.",
-            w, 2):
-        sh.write(line, x, y, 2, C["ink"])
-        y += 16
-    sh.hrule(MARGIN, 752, CONTENT, C["ink"], 1)
+    # Full-width market story.
+    s.rule(mx, y, cw, INK, 2)
+    y += 16
+    s.centred("BLACK FRIDAY: US ONLINE SPEND HITS RECORD $13.1BN", y, 2)
+    y += 7 * 2 + 8
+    s.centred("AMERICANS SPENT $13.1BN ONLINE, UP 11% ON LAST YEAR.", y, 1, SOFT)
+    y += 7 + 16
 
-
-def third_row(sh):
-    y0 = 766
-    cols = [
-        ("TAIWAN", "TAIWAN VOTES AS CHINA",
-         "SENDS WARPLANES",
-         "Taiwan voted in local polls as Beijing sent warplanes "
-         "over the island; Chiang Wan-an was re-elected Taipei "
-         "mayor in a tight race."),
-        ("AFGHANISTAN", "SCHOOL BLAST KILLS 7,",
-         "100 HURT",
-         "A blast near a middle school in Kunar killed at least "
-         "seven children and wounded about 100, officials said."),
-        ("MARKETS", "BLACK FRIDAY SALES",
-         "HIT $13.1BN",
-         "US online spending rose 11 percent to a record $13.1 "
-         "billion on Black Friday, Adobe data showed."),
-    ]
-    cw = (CONTENT - 48) // 3
-    for i, (kick, h1, h2, body) in enumerate(cols):
-        x = MARGIN + i * (cw + 24)
-        sh.write(kick, x, y0, 2, C["red"])
-        sh.write(h1, x, y0 + 20, 2, C["ink"])
-        sh.write(h2, x, y0 + 36, 2, C["ink"])
-        y = y0 + 58
-        for line in sh.flow(body, cw, 2):
-            sh.write(line, x, y, 2, C["ink"])
-            y += 16
-        if i < 2:
-            sh.vrule(x + cw + 12, y0, 106, C["grey"], 1)
-    sh.hrule(MARGIN, 882, CONTENT, C["ink"], 1)
-
-
-def briefs(sh):
-    y0 = 896
-    sh.write("IN BRIEF", MARGIN, y0, 2, C["red"])
-    items = [
-        "TRUMP TOKEN FALLS 50% OVERNIGHT",
+    # Briefs.
+    s.rule(mx, y, cw, INK, 2)
+    y += 14
+    s.centred("ALSO TODAY", y, 2)
+    y += 7 * 2 + 12
+    briefs_l = [
+        "TRUMP TOKEN DOWN 50%",
         "MAN UTD THRASHED 4-0 BY BRENTFORD",
         "AMAZON STAFF STRIKE IN 20 COUNTRIES",
         "SAUDIS DOWN HOUTHI MISSILE AT RIYADH",
+    ]
+    briefs_r = [
         "ARGENTINA FALKLANDS OIL BID REJECTED",
-        "6.7 QUAKE HITS KAMCHATKA, RUSSIA",
+        "6.7 QUAKE HITS KAMCHATKA",
         "US SEIZES SHIP IN IRAN EMBARGO BUST",
         "MYANMAR STRIKES KILL AT LEAST 30",
     ]
-    col_w = (CONTENT - 24) // 2
-    for i, b in enumerate(items):
-        x = MARGIN + (i % 2) * (col_w + 24)
-        y = y0 + 20 + (i // 2) * 16
-        sh.write("* " + b, x, y, 2, C["ink"])
-    sh.hrule(MARGIN, 984, CONTENT, C["ink"], 1)
-    sh.centred("THE WORLD - SUNDAY, 29 NOVEMBER 2026 - ONE DAY, ONE PICTURE",
-              994, 2, C["grey"])
+    for i in range(4):
+        s.typeset("- " + briefs_l[i], left_x, y, 1, INK)
+        s.typeset("- " + briefs_r[i], right_x, y, 1, INK)
+        y += 12
+
+    # Footer.
+    s.rule(mx, y + 8, cw, INK, 2)
+    s.centred("THE WORLD - ONE IMAGE, ONE DAY", y + 20, 1, SOFT)
+    return s
 
 
-def render():
-    sh = Sheet(C["paper"])
-    masthead(sh)
-    lead_story(sh)
-    second_row(sh)
-    third_row(sh)
-    briefs(sh)
-    return sh
+def _chunk(kind, data):
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", binascii.crc32(kind + data) & 0xFFFFFFFF)
+    )
+
+
+def save_png(path, sheet):
+    raw = bytearray()
+    for yy in range(H):
+        raw.append(0)
+        raw += sheet.buf[yy * W * 3:(yy + 1) * W * 3]
+    blob = zlib.compress(bytes(raw), 6)
+    png = b"\x89PNG\r\n\x1a\n"
+    png += _chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+    png += _chunk(b"IDAT", blob)
+    png += _chunk(b"IEND", b"")
+    with open(path, "wb") as fh:
+        fh.write(png)
+    return len(png)
 
 
 def main():
-    folder = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(folder, exist_ok=True)
-    target = os.path.join(folder, "entry.png")
-    data = png_bytes(render())
-    with open(target, "wb") as fh:
-        fh.write(data)
-    # Best-effort copy beside this file; the grading sandbox mounts the
-    # repository read-only, so a failure here must never stop the run.
-    try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "entry.png"), "wb") as fh:
-            fh.write(data)
-    except OSError:
-        pass
-    print("entry.png: %d bytes -> %s" % (len(data), target))
+    out_dir = "/output"
+    os.makedirs(out_dir, exist_ok=True)
+    target = os.path.join(out_dir, "entry.png")
+    page = build_page()
+    size = save_png(target, page)
+    with open(target, "rb") as fh:
+        digest = hashlib.sha256(fh.read()).hexdigest()
+    print("wrote %s (%d bytes) sha256=%s" % (target, size, digest))
+    return 0
 
 
-main() if __name__ == "__main__" else None
+if __name__ == "__main__":
+    sys.exit(main())
